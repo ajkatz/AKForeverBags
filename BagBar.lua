@@ -344,7 +344,7 @@ ns:Listen("COMBAT_END", function()
 end)
 
 ns:Listen("OPTION_CHANGED", function(_, key)
-    if key == "bagBar" or key == "bagBarShown" then
+    if key == "bagBar" or key == "bagBarShown" or key == "ui" then -- ('/fbags ui off' reads as "show": Blizzard's place)
         apply()
     end
 end)

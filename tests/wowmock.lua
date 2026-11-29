@@ -66,6 +66,16 @@ function methods.SetPoint(self, point, relativeTo, relativePoint, x, y)
 end
 function methods.ClearAllPoints(self) guard(self, "ClearAllPoints"); self.__points = {} end
 function methods.SetAllPoints(self, target) self.__allPoints = target or self.__parent end
+-- the keyboard: a frame that takes it hears every key; passed on or not is its own switch, and the client
+-- refuses to have that switch touched in a fight
+function methods.EnableKeyboard(self, on) self.__keyboard = on and true or false end
+function methods.SetPropagateKeyboardInput(self, on)
+    if Mock.state.inCombat then
+        Mock.forbiddenCalls[#Mock.forbiddenCalls + 1] = "SetPropagateKeyboardInput() in combat"
+    end
+    self.__propagate = on and true or false
+end
+function methods.GetPropagateKeyboardInput(self) return self.__propagate or false end
 getter("GetPoint", function(self, index)
     local point = self.__points[index or 1]
     if point then
@@ -295,6 +305,28 @@ function Mock.fire(event, ...)
     end
 end
 
+-- A key going down - a HARDWARE event: every frame that takes the keyboard hears it. (Mock.pressKey is the
+-- other half: what the key is bound to.)
+function Mock.key(key)
+    Mock.hardware = true
+    for _, frame in ipairs(Mock.frames) do
+        if frame.__keyboard and frame.__scripts.OnKeyDown then
+            if not frame.__propagate then
+                Mock.swallowedKeys[#Mock.swallowedKeys + 1] = key -- a frame that keeps the key: the player's binding never runs
+            end
+            frame.__scripts.OnKeyDown(frame, key)
+        end
+    end
+    Mock.hardware = false
+end
+
+-- a slash command typed, or run by a macro: inside a key press or click too
+function Mock.slash(text)
+    Mock.hardware = true
+    _G.SlashCmdList.AKFOREVERBAGS(text)
+    Mock.hardware = false
+end
+
 function Mock.setCombat(inCombat)
     Mock.state.inCombat = inCombat
     Mock.fire(inCombat and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED")
@@ -330,6 +362,7 @@ function Mock.install(options)
     Mock.printed, Mock.errors, Mock.forbiddenCalls, Mock.taintViolations, Mock.touched = {}, {}, {}, {}, {}
     Mock.unknownEvents = options.unknownEvents or {}
     Mock.blizzardCode = false
+    Mock.hardware, Mock.deleted, Mock.swallowedKeys, Mock.pickups = false, {}, {}, 0
     local state = {
         inCombat = false,
         cvars = { combinedBags = options.separateBags and "0" or "1" },
@@ -344,6 +377,7 @@ function Mock.install(options)
         freshLogin = options.freshLogin,           -- no realm slot yet (older clients, on a fresh login)
         coldLogin = options.coldLogin,             -- no name at all until PLAYER_LOGIN
         normalizedRealm = options.normalizedRealm, -- false: no GetNormalizedRealmName(), only the spaced GetRealmName()
+        noRealm = options.noRealm,               -- the client names no realm at all (seen from 2026-11-23): a surname, nothing else
     }
     Mock.state = state
 
@@ -393,15 +427,25 @@ function Mock.install(options)
         return name
     end)
     global("UnitFullName", playerName)
-    global("GetRealmName", function() return "Test Realm" end)
+    global("GetRealmName", function() if state.noRealm then return "" end return "Test Realm" end)
     global("GetNormalizedRealmName", function()
-        if state.normalizedRealm == false then
+        if state.normalizedRealm == false or state.noRealm then
             return nil -- a client without it: the spaced GetRealmName(), squeezed, must do
         end
         return "TestRealm"
     end)
     global("SlashCmdList", {})
-    global("C_AddOns", { GetAddOnMetadata = function() return options.version or "0.1.0-test" end })
+    global("C_AddOns", {
+        GetAddOnMetadata = function() return options.version or "0.1.0-test" end,
+        -- other addons the player runs (options.addons = { EllesmereUI = true }); options.addonsSecret: the
+        -- client will not say
+        IsAddOnLoaded = function(name)
+            if options.addonsSecret then
+                return Mock.SECRET
+            end
+            return options.addons ~= nil and options.addons[name] == true
+        end,
+    })
     global("C_CVar", {
         GetCVar = function(name) return state.cvars[name] end,
         SetCVar = function(name, value) -- the player flips a setting (the bag window's own menu, for instance)
@@ -426,6 +470,14 @@ function Mock.install(options)
     Mock.sortCalls = 0
     local REAGENT_FAMILY = 0x8000 -- whatever bit the client uses, the addon reads it rather than knowing it
     state.itemFamilies = {}
+    -- a bag made for soul shards in that bag slot (options.soulPouch = 1..5), and the shard's own family bit
+    local SOUL_FAMILY = 0x4
+    state.bagFamilies = {}
+    if options.soulPouch then
+        state.bagFamilies[options.soulPouch] = SOUL_FAMILY
+        state.itemFamilies[6265] = SOUL_FAMILY
+    end
+    state.dirtyBags = {}
     state.itemClasses = {} -- [itemID] = { classID, subclassID }; anything else answers as armour (class 4)
     function Mock.placeItem(bag, slot, itemID, name, flags)
         contents(bag)[slot] = { itemID = itemID, itemName = name, quality = flags and flags.quality }
@@ -468,7 +520,10 @@ function Mock.install(options)
             for slot = 1, slotCount(bag) do
                 if not contents(bag)[slot] then free = free + 1 end
             end
-            return free, bag == 5 and REAGENT_FAMILY or 0
+            if state.freeSlotsSecret then
+                return Mock.SECRET, Mock.SECRET
+            end
+            return free, state.bagFamilies[bag] or (bag == 5 and REAGENT_FAMILY or 0)
         end,
         GetContainerItemInfo = function(bag, slot)
             if state.itemInfoRaises then
@@ -487,10 +542,14 @@ function Mock.install(options)
         end,
         PickupContainerItem = function(bag, slot)
             if not state.cursor then
+                if state.handSwap then -- the slot changed hands between the read and the pick-up: another item comes up
+                    bag, slot, state.handSwap = state.handSwap.bag, state.handSwap.slot, nil
+                end
                 local item = contents(bag)[slot]
                 if not item or item.locked then
                     return -- nothing to pick up, or the client will not let a moving item be taken
                 end
+                Mock.pickups = Mock.pickups + 1
                 state.cursor = { bag = bag, slot = slot }
                 item.locked = true
                 fireLock(bag, slot)
@@ -532,6 +591,24 @@ function Mock.install(options)
             if item then item.locked = false end
             state.cursor = nil
         end
+    end)
+    -- DeleteCursorItem is restricted (HasRestrictions in the API docs): outside a key press or click it is a
+    -- FORBIDDEN action - the popup, the event, no Lua error - and the hand keeps the item. state.refuseDeletes:
+    -- the client turns it down inside a press too (a held key repeating is no press to it).
+    global("DeleteCursorItem", function()
+        if not Mock.hardware then
+            Mock.fire("ADDON_ACTION_FORBIDDEN", ADDON, "UNKNOWN()")
+            return
+        end
+        if state.refuseDeletes or not state.cursor then
+            return
+        end
+        local at = state.cursor
+        local item = contents(at.bag)[at.slot]
+        Mock.deleted[#Mock.deleted + 1] = item and item.itemID
+        contents(at.bag)[at.slot] = nil
+        state.cursor = nil
+        state.dirtyBags[at.bag] = true
     end)
     if not G.UnitClass then
         global("UnitClass", function() return "Shaman", "SHAMAN" end)
@@ -575,6 +652,10 @@ function Mock.install(options)
                 end
             end
         end
+        for bag in pairs(state.dirtyBags) do
+            touched[bag] = true
+        end
+        state.dirtyBags = {}
         for bag in pairs(touched) do
             Mock.fire("BAG_UPDATE", bag)
         end

@@ -1,5 +1,31 @@
 # AKForeverBags
 
+## Unreleased
+
+- **Stepping back for another UI: `/fbags ui off`.** For players whose bags are drawn by something else
+  (EllesmereUI, ElvUI, a bag addon). Nothing of AKForeverBags stays on the screen - no reagent slots in the
+  bag window, no docked bag buttons or arrow, no padlock, no label borders - and the backpack key is yours
+  again. What works without drawing goes on: `/fbags sort` with the pouch fill, your pins and label groups
+  (the pins and groups read the bottom from the game's own bag window, so they need it open), labels by the
+  key, and the soul shards. Your settings are kept and come back with `/fbags ui on`. Kept per character,
+  never switched by itself: with a known UI or bag addon loaded you get one line naming the command, once.
+- **Soul shards that do not fit the soul pouch can delete themselves.** `/fbags shards on` (off by default,
+  kept per character): a soul shard that lands in an ordinary bag while your soul pouch is full is deleted
+  at your next key press - any key, in a fight too. The game only lets an addon delete inside a key press
+  or a click, so that is as automatic as it gets; `/fbags shards now` does the same once and is the line
+  for a macro (under your Drain Soul, say). While the pouch still has a free slot the shard goes in there
+  instead, and nothing is ever deleted without a soul pouch equipped. Only item 6265 is touched: it is
+  picked up, the hand is checked to hold exactly a soul shard, and only then deleted. `/fbags shards` says
+  how things stand. `/fbags shards on` in a macro works too: said again while it is on, it says nothing
+  and does the same pass as `shards now`.
+- **One character, one profile - a surname is no realm.** Since 2026-11-23 the game names no realm at
+  login for characters it named one for the day before. The addon then took the surname for the realm and
+  began a second, empty profile ("Chain - Rain" beside "Chain Rain - Realm"): everything saved for that
+  character looked reset. A character is now known by its first and last name and keeps the profile it
+  has, whatever the game says about the realm that day. The profile begun in between is folded into it at
+  that character's next login: the long-standing one keeps its values, what was only set since fills
+  the gaps. The diag report says when the game named no realm.
+
 ## 0.5.1
 
 - **Separate bag windows: the backpack key opens every bag.** With the bags shown one window each, B opened only

@@ -828,6 +828,49 @@ scenario("a cold login: no name when the addon loads; the profile is bound at PL
     equal(#keys, 1, "one profile and no 'Unknown - TestRealm': " .. table.concat(keys, ", "))
 end)
 
+scenario("the game names no realm: the character keeps the profile it has, a profile begun under the first name alone is folded into it, and the surname is never taken for a realm", function()
+    -- the long-standing profile, the stray the days without a realm began, and another character
+    local db = { chars = {
+        ["Purrdee Bubson - TestRealm"] = { options = { fromOld = "old" }, place = { x = 1 } },
+        ["Purrdee - Bubson"] = { options = { fromOld = "stray", fromStray = "stray" }, place = { x = 2, y = 2 } },
+        ["Stabby Bubson - TestRealm"] = { options = { other = true } },
+    } }
+    local ns = start({ surname = "Bubson", build70170 = true, noRealm = true, db = db })
+    equal(ns.characterKey, "Purrdee Bubson - TestRealm")
+    equal(ns.cdb, db.chars["Purrdee Bubson - TestRealm"])
+    equal(ns.cdb.options.fromOld, "old", "the long-standing profile wins")
+    equal(ns.cdb.options.fromStray, "stray", "what was set in the days without a realm fills its gaps")
+    equal(ns.cdb.place.x, 1); equal(ns.cdb.place.y, 2)
+    equal(db.chars["Purrdee - Bubson"], nil, "the stray is gone")
+    equal(db.chars["Stabby Bubson - TestRealm"].options.other, true, "another character's profile is left alone")
+    local logged
+    for _, entry in ipairs(ns.sessionLog) do
+        if entry.k == "profile" then
+            logged = entry.d
+        end
+    end
+    check(logged and logged.realm == false and logged.adopted[1] == "Purrdee - Bubson", "the report says there was no realm, and what was folded")
+
+    -- a character begun in those days has only the stray: it becomes the profile, under first and last name
+    db = { chars = { ["Purrdee - Bubson"] = { options = { fromStray = "stray" } } } }
+    ns = start({ surname = "Bubson", build70170 = true, noRealm = true, db = db })
+    equal(ns.characterKey, "Purrdee Bubson")
+    equal(ns.cdb.options.fromStray, "stray"); equal(db.chars["Purrdee - Bubson"], nil)
+    -- no realm again the next day: the same profile, nothing new beside it
+    ns = start({ surname = "Bubson", build70170 = true, noRealm = true, db = db })
+    equal(ns.characterKey, "Purrdee Bubson")
+    equal(ns.cdb.options.fromStray, "stray")
+    -- the realm is named again: the profile goes under the full key, and is still the only one
+    ns = start({ surname = "Bubson", build70170 = true, db = db })
+    equal(ns.characterKey, "Purrdee Bubson - TestRealm")
+    equal(ns.cdb.options.fromStray, "stray"); equal(db.chars["Purrdee Bubson"], nil)
+    local count = 0
+    for _ in pairs(db.chars) do
+        count = count + 1
+    end
+    equal(count, 1, "one name, one profile")
+end)
+
 scenario("profiles under older spellings are adopted once: this profile keeps its values, the others fill its gaps and go", function()
     local db = { chars = {
         ["Purrdee Bubson - TestRealm"] = { options = { fromOld = "old" }, place = { x = 1 } },
@@ -1530,6 +1573,498 @@ scenario("labels mark mode leaves alone: a right-click, a click with a modifier,
     equal(ns.Labels.markMode, false, "closing the bags ends mark mode")
     check(not _G.AKForeverBagsLabelMenu:IsShown(), "and closes the list")
     equal(#Mock.taintViolations, 0); equal(#Mock.errors, 0)
+end)
+
+------------------------------------------------------------------------
+-- Soul shards outside the soul pouch (Shards.lua)
+------------------------------------------------------------------------
+local SHARD = 6265
+local POUCH = 4 -- the soul pouch sits in the last bag slot: ten slots in the mock
+
+local function fillPouch(count)
+    for slot = 1, count do
+        Mock.placeItem(POUCH, slot, SHARD, "Soul Shard")
+    end
+end
+
+local function shardsIn(bag)
+    local count = 0
+    for slot = 1, 16 do
+        if Mock.itemAt(bag, slot) == SHARD then count = count + 1 end
+    end
+    return count
+end
+
+scenario("soul shards: off by default - nothing is deleted, no key frame of ours exists, and the bags are not even looked at", function()
+    local ns = start({ soulPouch = POUCH })
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "nothing deleted")
+    equal(Mock.itemAt(1, 3), SHARD, "the stray shard is where it was")
+    equal(_G.AKForeverBagsShardKeys, nil, "no frame takes the keyboard")
+    equal(ns.Shards.stats.scans, 0, "no scan while the option is off")
+    equal(ns.Shards.state, "off")
+    SlashCmdList.AKFOREVERBAGS("shards")
+    check(printed("off - no soul shard is deleted on its own"), "the command says how things stand")
+end)
+
+scenario("soul shards on: a shard outside a FULL pouch is deleted at the next key press - never by the bag event itself; the key is passed on; a held key repeating is no press; nothing else is ever touched", function()
+    local ns, state = start({ soulPouch = POUCH })
+    Mock.slash("shards on")
+    local keys = _G.AKForeverBagsShardKeys
+    check(keys and keys.__keyboard, "our frame hears the keys")
+    check(keys.__propagate, "and passes every one of them on")
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.placeItem(1, 4, 2589, "Linen Cloth")
+    Mock.settle() -- the bags changed: the stray is noted ...
+    equal(#Mock.deleted, 0, "... but a bag event deletes nothing")
+    equal(#ns.blockedActions, 0, "and tries nothing the client forbids")
+    equal(ns.Shards.state, "shards outside a full pouch: deleted at the next key press")
+
+    Mock.key("W")
+    equal(#Mock.deleted, 1, "the key press deleted it")
+    equal(Mock.deleted[1], SHARD, "a soul shard")
+    equal(Mock.itemAt(1, 3), nil, "the slot is free again")
+    equal(Mock.itemAt(1, 4), 2589, "the cloth next to it is untouched")
+    equal(shardsIn(POUCH), 10, "the pouch keeps every shard")
+    check(not Mock.cursorHeld(), "the hand is empty")
+    check(printed("deleted a soul shard that did not fit the soul pouch"), "the first delete of the session says so")
+    equal(#Mock.swallowedKeys, 0, "no key was kept from the game")
+
+    -- the same key down again at once = the key held, repeating: the client takes no delete inside that
+    Mock.settle()
+    Mock.placeItem(0, 1, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.key("W")
+    equal(#Mock.deleted, 1, "a repeat of the held key deletes nothing")
+    equal(ns.Shards.stats.repeats, 1)
+    Mock.key("1")
+    equal(#Mock.deleted, 2, "another key is a press")
+
+    -- a backlog goes four to a press
+    Mock.settle()
+    for slot = 1, 6 do Mock.placeItem(2, slot, SHARD, "Soul Shard") end
+    Mock.settle()
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 6, "four with one press")
+    Mock.key("2")
+    equal(#Mock.deleted, 8, "the rest with the next")
+    equal(shardsIn(2), 0)
+    equal(shardsIn(POUCH), 10, "the pouch still keeps every shard")
+
+    -- what the scan saw is checked again at the press: the slot holds something else by now
+    Mock.settle()
+    Mock.placeItem(3, 1, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.placeItem(3, 1, 2589, "Linen Cloth") -- (swapped before any bag event told us)
+    local pickups = Mock.pickups
+    Mock.key("3")
+    equal(#Mock.deleted, 8, "an item that is not a soul shard is never deleted")
+    equal(Mock.itemAt(3, 1), 2589, "the cloth is still there")
+    equal(Mock.pickups, pickups, "and was never even picked up")
+
+    -- and what the hand then HOLDS is checked, not what the slot was read to hold: should another item come
+    -- up than the one asked for, it goes straight back
+    Mock.settle()
+    Mock.placeItem(3, 2, SHARD, "Soul Shard")
+    Mock.settle()
+    state.handSwap = { bag = 3, slot = 1 } -- the pick-up brings up the cloth
+    Mock.key("4")
+    equal(#Mock.deleted, 8, "whatever the hand holds that is not a soul shard is never deleted")
+    equal(Mock.itemAt(3, 1), 2589, "the cloth is back in its slot")
+    check(not Mock.cursorHeld(), "the hand is empty")
+    Mock.key("5")
+    equal(#Mock.deleted, 9, "the shard itself goes with the next press")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0); equal(#ns.blockedActions, 0)
+end)
+
+scenario("soul shards: while the pouch has room a stray shard goes INTO it - on the bag event, no key needed, one at a time - and nothing is deleted until the pouch is full", function()
+    local ns = start({ soulPouch = POUCH })
+    Mock.slash("shards on")
+    fillPouch(8)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.placeItem(2, 5, SHARD, "Soul Shard")
+    Mock.settle()
+    equal(Mock.pendingMoves(), 1, "one shard is on its way into the pouch")
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "a key press deletes nothing while the pouch has room")
+    equal(Mock.pendingMoves(), 1, "and starts no second move while the first has not landed")
+    Mock.settle()
+    equal(shardsIn(POUCH), 9, "the first landed")
+    equal(Mock.pendingMoves(), 1, "the second is on its way")
+    Mock.settle()
+    equal(shardsIn(POUCH), 10, "the pouch is full")
+    equal(shardsIn(1) + shardsIn(2), 0, "no shard is left outside")
+    equal(ns.Shards.stats.moved, 2)
+    equal(#Mock.deleted, 0, "nothing was deleted")
+
+    Mock.placeItem(1, 3, SHARD, "Soul Shard") -- the next one finds the pouch full
+    Mock.settle()
+    equal(Mock.pendingMoves(), 0, "nowhere to put it")
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 1, "now it is deleted")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0)
+end)
+
+scenario("soul shards: never without a soul pouch equipped, never when the bags cannot be read, never while the hand is full, never while a sort is running", function()
+    -- no bag made for shards: every shard is one worth keeping
+    local ns, state = start()
+    state.itemFamilies[SHARD] = 0x4
+    Mock.slash("shards on")
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "no pouch: nothing deleted")
+    equal(ns.Shards.state, "no soul pouch equipped: nothing is deleted")
+
+    -- the client will not say how much room the pouch has
+    ns, state = start({ soulPouch = POUCH })
+    Mock.slash("shards on")
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    state.freeSlotsSecret = true
+    Mock.settle()
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "unreadable: hands off")
+    equal(ns.Shards.state, "the bags could not be read: hands off")
+    state.freeSlotsSecret = false
+
+    -- the hand holds something: the player is moving an item
+    Mock.placeItem(1, 4, 2589, "Linen Cloth")
+    Mock.settle()
+    C_Container.PickupContainerItem(1, 4)
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "a full hand: nothing deleted")
+    check(Mock.cursorHeld(), "the hand still holds what the player picked up")
+    ClearCursor()
+
+    -- a sort is moving items about
+    ns.Sort.state = "pinning"
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "a sort is running: nothing deleted")
+    ns.Sort.state = "done"
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 1, "afterwards the shard goes")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0); equal(#ns.blockedActions, 0)
+end)
+
+scenario("soul shards: a delete the client refuses puts the shard back and is never reported as done; refused three times on plain key presses, or forbidden once, the key rider gives up and names the macro line - which still works", function()
+    local ns, state = start({ soulPouch = POUCH })
+    Mock.slash("shards on")
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    state.refuseDeletes = true
+    for press = 1, 3 do
+        Mock.advance(2)
+        Mock.key("W")
+        equal(#Mock.deleted, 0)
+        check(not Mock.cursorHeld(), "the shard went back to its slot (press " .. press .. ")")
+        equal(Mock.itemAt(1, 3), SHARD)
+    end
+    equal(ns.Shards.stats.refused, 3)
+    equal(ns.Shards.stats.deleted, 0, "a refused delete is not counted as one")
+    check(ns.Shards.riderOff, "plain key presses are given up for the session")
+    check(printed("/fbags shards now"), "the macro line is named")
+    state.refuseDeletes = false
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "no further try on a key press")
+    Mock.slash("shards now")
+    equal(#Mock.deleted, 1, "the macro line deletes it")
+    Mock.slash("shards")
+    check(printed("use the macro line"), "the status says so too")
+
+    -- forbidden outright (no hardware event behind the key handler): the popup once, then never again
+    ns, state = start({ soulPouch = POUCH })
+    Mock.slash("shards on")
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.placeItem(1, 5, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.runScript(_G.AKForeverBagsShardKeys, "OnKeyDown", "W") -- (not through Mock.key: the client sees no press)
+    equal(#Mock.deleted, 0, "nothing deleted")
+    equal(#ns.blockedActions, 1, "the client blocked exactly one call - not one per shard")
+    check(not Mock.cursorHeld(), "the hand is empty again")
+    equal(shardsIn(1), 2, "both shards are where they were")
+    check(ns.Shards.riderOff, "the key rider stopped at once")
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 0, "and stays stopped")
+    Mock.slash("shards on") -- said again while it is on (the line in a macro): the click itself deletes
+    equal(#Mock.deleted, 2, "the click the line ran in deletes both")
+    check(ns.Shards.riderOff, "and the key rider stays stopped: a macro pressed over and over never asks for the popup again")
+    Mock.slash("shards off")
+    Mock.slash("shards on") -- switched off and on: one more try
+    check(not ns.Shards.riderOff, "off and on again: the key rider tries again")
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.advance(2)
+    Mock.key("E")
+    equal(#Mock.deleted, 3, "and deletes at the next key press")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0)
+end)
+
+scenario("soul shards: '/fbags shards on' said again while it is on (the line in a macro, run with every press) says nothing and does the pass itself", function()
+    local ns = start({ soulPouch = POUCH })
+    Mock.slash("shards on")
+    check(printed("soul shards: on"), "switching it on says so")
+    local lines = #Mock.printed
+    Mock.slash("shards on")
+    Mock.slash("shards ON")
+    equal(#Mock.printed, lines, "said again with nothing to do: not a word")
+    equal(ns:GetOption("shardsAuto"), true, "and it stays on")
+
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    equal(#Mock.deleted, 0, "the bag event deletes nothing")
+    Mock.slash("shards on")
+    equal(#Mock.deleted, 1, "the press the macro ran in deletes the stray shard - no second key needed")
+    equal(#Mock.printed, lines + 1, "the first delete of the session is said once")
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.slash("shards on")
+    equal(#Mock.deleted, 2)
+    equal(#Mock.printed, lines + 1, "and after that nothing, press after press")
+
+    Mock.slash("shards off")
+    equal(#Mock.printed, lines + 2, "switching it off says so")
+    Mock.slash("shards on")
+    equal(#Mock.printed, lines + 3, "and on again says so: a change is always answered")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0); equal(#ns.blockedActions, 0)
+end)
+
+scenario("soul shards: '/fbags shards now' works once with the option off (the macro line); the option is kept per character; the key frame is only switched outside a fight", function()
+    local ns = start({ soulPouch = POUCH })
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.slash("shards now")
+    equal(#Mock.deleted, 1, "the macro line deleted the stray shard")
+    equal(_G.AKForeverBagsShardKeys, nil, "still no key frame")
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.key("W")
+    equal(#Mock.deleted, 1, "and nothing happens on its own afterwards")
+
+    Mock.setCombat(true)
+    Mock.slash("shards on")
+    equal(ns:GetOption("shardsAuto"), true)
+    equal(_G.AKForeverBagsShardKeys, nil, "in a fight the keyboard switch is left alone")
+    Mock.setCombat(false)
+    local keys = _G.AKForeverBagsShardKeys
+    check(keys and keys.__keyboard and keys.__propagate, "the fight over: the frame listens and passes keys on")
+    Mock.settle()
+    Mock.advance(2)
+    Mock.setCombat(true)
+    Mock.key("W")
+    equal(#Mock.deleted, 2, "a shard is deleted in a fight too - that is where they come from")
+    Mock.slash("shards off")
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 2, "off: nothing is deleted, whatever the frame still hears")
+    Mock.setCombat(false)
+    check(not keys.__keyboard, "after the fight the frame no longer takes the keyboard")
+    equal(#Mock.swallowedKeys, 0, "no key was ever kept from the game")
+
+    -- the next session: the option is remembered, the frame armed at login
+    local saved = AKForeverBagsDB
+    saved.chars["Purrdee - TestRealm"].options.shardsAuto = true
+    start({ soulPouch = POUCH, db = saved })
+    check(_G.AKForeverBagsShardKeys and _G.AKForeverBagsShardKeys.__keyboard, "remembered: armed at login")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0)
+end)
+
+------------------------------------------------------------------------
+-- Stepping back for another UI ('/fbags ui off', Core.lua)
+------------------------------------------------------------------------
+scenario("/fbags ui off (another UI has the bags): everything of ours leaves the screen - reagent slots, their backgrounds, the extra row, the docked bag buttons and their arrow, the padlock, the label borders - and the backpack key is the player's again; a setting changed meanwhile is kept, not applied; '/fbags ui on' brings all of it back", function()
+    local ns = start()
+    Mock.placeItem(1, 4, 4114, "Lion's Gloves")
+    Mock.placeItem(2, 6, 3000, "Spirit Staff")
+    Mock.openAllBags()
+    local window = ContainerFrameCombinedBags
+    Mock.mouseFocus = buttonFor(ns, 1, 4)
+    AKForeverBags_ToggleOffspec()
+    equal(ns:SteppedBack(), false, "not stepped back by default")
+    equal(ns.Reagents.moved, 12); equal(BagsBar:GetParent(), window); equal(ns.Labels:Report().borders, 1)
+    check(AKForeverBagsLabelMode:IsShown() and AKForeverBagsBagBarToggle:IsShown(), "the padlock and the arrow are there")
+    equal(Mock.commandFor("B"), "OPENALLBAGS")
+    ns.Labels:Pick("main")
+    equal(ns.Labels.markMode, true)
+
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    equal(ns:GetOption("ui"), false); equal(ns:SteppedBack(), true)
+    check(printed("/fbags ui on"), "the answer names the way back")
+    equal(ns.Reagents.moved, 0, "no reagent slot in the bag window")
+    equal(window:GetHeight(), Mock.combinedHeight(), "the window has Blizzard's height")
+    check(not AKForeverBagsReagentSlots:IsShown(), "no slot backgrounds of ours")
+    for slot, button in pairs(reagentButtons()) do
+        equal(anchorOf(button).to, ContainerFrame6, "reagent slot " .. slot .. " is back in its own window")
+    end
+    for index, button in ipairs(window.Items) do
+        equal(cellOf(button), index, "slot " .. index .. " in Blizzard's cell")
+    end
+    equal(Mock.commandFor("B"), "TOGGLEBACKPACK", "the backpack key is the player's own")
+    equal(BagsBar:GetParent(), UIParent, "the bag buttons are back in Blizzard's place")
+    check(not AKForeverBagsBagBarToggle:IsShown(), "no arrow")
+    check(not AKForeverBagsLabelMode:IsShown(), "no padlock")
+    equal(ns.Labels:Report().borders, 0, "no label borders")
+    equal(ns.Labels.markMode, false, "mark mode ended with it")
+    equal(ns.Labels:Manual(4114), "off", "the label itself is kept")
+
+    -- the bags closed and opened, Blizzard laying everything out again: still nothing of ours
+    Mock.closeAllBags(); Mock.openAllBags()
+    equal(ns.Reagents.moved, 0); equal(BagsBar:GetParent(), UIParent)
+    equal(anchorOf(ContainerFrame6).to, window, "stock: Blizzard's reagent window next to the bag window")
+    check(not AKForeverBagsLabelMode:IsShown() and not AKForeverBagsBagBarToggle:IsShown() and not AKForeverBagsReagentSlots:IsShown())
+    equal(ns.Labels:Report().borders, 0)
+    equal(window:GetHeight(), Mock.combinedHeight())
+
+    -- a label by the key still works: it is data, nothing is drawn for it
+    Mock.mouseFocus = buttonFor(ns, 2, 6)
+    AKForeverBags_ToggleOffspec()
+    equal(ns.Labels:Manual(3000), "main", "labelled by the key")
+    equal(ns.Labels:Report().borders, 0, "and still no border")
+
+    -- settings changed while stepped back: kept for later, the screen untouched, and said so
+    SlashCmdList.AKFOREVERBAGS("bagbar hide")
+    equal(BagsBar:GetParent(), UIParent, "not hidden now")
+    check(printed("this setting is kept"), "the command says why nothing happened")
+    SlashCmdList.AKFOREVERBAGS("order top")
+    equal(cellOf(window.Items[1]), 1, "the grid is not mirrored now")
+    SlashCmdList.AKFOREVERBAGS("key on")
+    equal(Mock.commandFor("B"), "TOGGLEBACKPACK")
+    SlashCmdList.AKFOREVERBAGS("ui")
+    check(printed("ui: off"), "the status")
+    SlashCmdList.AKFOREVERBAGS("ui sideways")
+    check(printed("usage: /fbags ui"))
+    SlashCmdList.AKFOREVERBAGS("diag")
+    equal(AKForeverBagsDB.diag.options.ui, false, "the report says so")
+
+    SlashCmdList.AKFOREVERBAGS("ui on")
+    equal(ns:SteppedBack(), false)
+    equal(ns.Reagents.moved, 12, "the reagent slots are back")
+    equal(ns.Reagents.order, "top", "with the order asked for meanwhile")
+    equal(BagsBar:GetParent(), AKForeverBagsHidden, "and the bag buttons hidden, as asked for meanwhile")
+    check(AKForeverBagsLabelMode:IsShown(), "the padlock is back")
+    equal(ns.Labels:Report().borders, 2, "and both labelled items wear their border")
+    equal(Mock.commandFor("B"), "OPENALLBAGS")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0)
+end)
+
+scenario("/fbags ui off is kept per character and nothing is ever built: next session no reagent slots, no slot backgrounds, no padlock, no arrow, the bag buttons and the key never touched", function()
+    start()
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    local saved = AKForeverBagsDB
+    equal(saved.chars["Purrdee - TestRealm"].options.ui, false, "saved with the character")
+    local ns = start({ db = saved })
+    equal(ns:SteppedBack(), true, "remembered")
+    equal(Mock.commandFor("B"), "TOGGLEBACKPACK", "the key was never taken")
+    equal(BagsBar:GetParent(), UIParent, "the bag buttons were never moved")
+    Mock.openAllBags()
+    equal(ns.Reagents.moved, 0)
+    equal(_G.AKForeverBagsLabelMode, nil, "no padlock was built")
+    equal(_G.AKForeverBagsBagBarToggle, nil, "no arrow was built")
+    equal(_G.AKForeverBagsLabelMarks, nil, "no border frame was built")
+    check(not (_G.AKForeverBagsReagentSlots and AKForeverBagsReagentSlots:IsShown()), "no slot backgrounds")
+    equal(anchorOf(ContainerFrame6).to, ContainerFrameCombinedBags, "Blizzard's reagent window where Blizzard puts it")
+    for index, button in ipairs(ContainerFrameCombinedBags.Items) do
+        equal(cellOf(button), index, "slot " .. index .. " in Blizzard's cell")
+    end
+    -- another character on the account is not stepped back
+    ns = start({ db = saved, playerName = "Otherone" })
+    equal(ns:SteppedBack(), false, "per character")
+    equal(Mock.commandFor("B"), "OPENALLBAGS")
+
+    -- separate bag windows, where the key override needs no merge: stepping back gives the key back there too
+    start({ separateBags = true })
+    equal(Mock.commandFor("B"), "OPENALLBAGS")
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    equal(Mock.commandFor("B"), "TOGGLEBACKPACK", "separate bags: the backpack key is the player's own")
+    SlashCmdList.AKFOREVERBAGS("ui on")
+    equal(Mock.commandFor("B"), "OPENALLBAGS", "and ours again with 'ui on'")
+end)
+
+scenario("/fbags ui off keeps the bag functions: the sort still puts the pinned items at the bottom - read from Blizzard's bag window while it is open, nothing of it moved - and soul shards outside a full pouch still go at the next key press", function()
+    local ns = start() -- a shaman: the four totems are pinned out of the box
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    Mock.placeItem(1, 3, 5175, "Earth Totem")
+    Mock.placeItem(2, 7, 5176, "Fire Totem")
+    Mock.placeItem(0, 1, 2589, "Linen Cloth")
+    Mock.openAllBags()
+    SlashCmdList.AKFOREVERBAGS("sort")
+    Mock.settle()
+    local rounds = 0
+    while ns.Sort.state == "pinning" and rounds < 8 do
+        Mock.settle()
+        rounds = rounds + 1
+    end
+    equal(ns.Sort.state, "done")
+    local bottom = ns.Reagents:BottomCells(2)
+    equal(Mock.itemAt(bottom[1].bag, bottom[1].slot), 5175, "Earth Totem at the very bottom right")
+    equal(Mock.itemAt(bottom[2].bag, bottom[2].slot), 5176, "Fire Totem beside it")
+    for index, button in ipairs(ContainerFrameCombinedBags.Items) do
+        equal(cellOf(button), index, "the sort moved items, not Blizzard's buttons (slot " .. index .. ")")
+    end
+    equal(ns.Reagents.moved, 0)
+
+    ns = start({ soulPouch = POUCH })
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    Mock.slash("shards on")
+    fillPouch(10)
+    Mock.placeItem(1, 3, SHARD, "Soul Shard")
+    Mock.settle()
+    Mock.advance(2)
+    Mock.key("W")
+    equal(#Mock.deleted, 1, "the stray shard is deleted")
+    equal(#Mock.swallowedKeys, 0, "and the key went on to the game")
+    equal(#Mock.taintViolations, 0); equal(#Mock.forbiddenCalls, 0)
+end)
+
+scenario("/fbags ui off in a fight: what the game protects there (the key, the bag buttons) waits for the end of the fight, and the command says so", function()
+    local ns = start()
+    Mock.openAllBags()
+    Mock.setCombat(true)
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    equal(Mock.commandFor("B"), "OPENALLBAGS", "changing bindings is protected in a fight")
+    check(printed("when the fight ends"), "said so")
+    Mock.setCombat(false)
+    equal(Mock.commandFor("B"), "TOGGLEBACKPACK", "the fight over: the key is the player's again")
+    equal(BagsBar:GetParent(), UIParent, "and the bag buttons in Blizzard's place")
+    equal(ns.Reagents.moved, 0)
+end)
+
+scenario("a known UI or bag addon loaded: one line, once per character, names '/fbags ui off' - nothing is switched by itself; no such addon, or already stepped back: not a word", function()
+    local ns = start({ addons = { EllesmereUI = true } })
+    check(printed("EllesmereUI"), "the hint names the addon it saw")
+    check(printed("/fbags ui off"), "and the command")
+    equal(ns:SteppedBack(), false, "nothing is switched without the player's say")
+    equal(Mock.commandFor("B"), "OPENALLBAGS")
+    local saved = AKForeverBagsDB
+    start({ addons = { EllesmereUI = true }, db = saved })
+    check(not printed("/fbags ui off"), "said once: not again next session")
+
+    start()
+    check(not printed("/fbags ui off"), "no such addon: no hint")
+    SlashCmdList.AKFOREVERBAGS("ui off")
+    saved = AKForeverBagsDB
+    start({ addons = { Baganator = true }, db = saved })
+    check(not printed("/fbags ui off"), "already stepped back: no hint")
+
+    -- a client that will not say which addons are loaded: no hint, no error
+    start({ addons = { ElvUI = true }, addonsSecret = true })
+    check(not printed("/fbags ui off"), "unreadable: nothing said")
 end)
 
 Mock.realPrint(string.format("\n%d passed, %d failed", passed, #failures))

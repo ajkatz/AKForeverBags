@@ -182,6 +182,7 @@ function Diagnostics:Collect()
             merge = ns:GetOption("merge"), reagentsShown = ns:GetOption("reagentsShown"),
             backpackKeyOpensAll = ns:GetOption("backpackKeyOpensAll"),
             bagBar = ns:GetOption("bagBar"), bagBarShown = ns:GetOption("bagBarShown"),
+            ui = ns:GetOption("ui"), -- false: stepped back for another UI - the options above then read as "leave it alone"
         },
         -- the performance promise, measured: our own gauge, the addon's memory, and the client's profiler
         work = ns.Reagents.work,
@@ -197,6 +198,7 @@ function Diagnostics:Collect()
         header = describeHeader(),
         sort = ns.Sort and ns.Sort:Report() or "absent",
         labels = ns.Labels and ns.Labels:Report() or "absent",
+        shards = ns.Shards and ns.Shards:Report() or "absent",
         layout = { order = ns.Reagents and ns.Reagents.order, reagentsAt = ns.Reagents and ns.Reagents.reagentsAt },
         errors = {},
         blockedActions = ns.blockedActions,

@@ -39,6 +39,8 @@ normal slots, each with a green slot background so you can tell them apart.
 | `/fbags sort` | the reagent pouch filled first, the client's sort, then your pinned items at the very bottom. The client's own sort (its button, `/sort`) gets the pouch fill and the pins too; `/fbags sort auto off` leaves it alone |
 | `/fbags pin <item>` / `unpin <item>` / `pins` | what stays at the bottom after a sort (a shaman's four totems out of the box) |
 | `/fbags labels` / `labels clear` / `labels auto on\|off` | labels: after a sort the bags stack Permanent (pins), Profession tools, Main spec, Off spec, Trade goods, Consumables, Quest items, the unlabelled, and Junk on top; most label themselves, Main/Off spec you set with the padlock under the bag window (or a key binding) |
+| `/fbags shards on` / `off` / `now` | warlocks: a soul shard that does not fit your full soul pouch is deleted at your next key press (off by default; while the pouch has room it goes in there instead; nothing is deleted without a soul pouch); `shards now` does it once, for a macro |
+| `/fbags ui off` / `on` | another UI draws your bags (EllesmereUI, ElvUI, a bag addon): AKForeverBags steps back - nothing of it on the screen, the backpack key left alone - and keeps the sort with its pins, the labels and the soul shards; `on` brings everything back as you had it set |
 | `/fbags bagbar window` / `show` / `hide` | the bag buttons docked under the bag window (default) / in Blizzard's place, always / away |
 | `/fbags bagbar fold` / `unfold` | what the arrow under the bag window's corner does; remembered over a logout |
 | `/fbags status`, `/fbags diag` | what it is doing; a report for bug reports |

@@ -219,6 +219,70 @@ close the gaps, if anything went in), then the pins. That is a post-hook on `C_C
 
 Nothing runs in a fight, and nothing starts while the cursor holds something.
 
+## Soul shards that do not fit the pouch
+
+A warlock's soul pouch holds the shards worth keeping; with it full, every Drain Soul puts one more into the
+ordinary bags. `/fbags shards on` (off by default, kept per character) deletes those:
+
+- **Only outside a full pouch.** While a bag made for shards (read from the client: the bag's family against
+  the shard's) has a free slot, a stray shard is moved into it - on the bag update, no key needed, one at a
+  time. With no such bag equipped nothing is ever deleted.
+- **At your next key press.** `DeleteCursorItem` is restricted (`HasRestrictions` in the API docs, build
+  71139): outside a key press or click it is a forbidden action. So a bag update only notes the stray
+  shards, and the delete rides the next key going down - a frame of ours hears every key and passes it on
+  untouched (`SetPropagateKeyboardInput`, confirmed before it takes the keyboard, switched only outside a
+  fight). A held key repeating is no press to the client and is skipped. Up to four shards per press.
+- **Or from a macro.** `/fbags shards now` does one pass, silently, with the option on or off:
+
+  ```
+  #showtooltip
+  /cast Drain Soul
+  /fbags shards now
+  ```
+
+  `/fbags shards on` as the macro line does the same: said again while the option is on, it says nothing and
+  runs the pass in that press. Only a change (off to on, on to off) is answered in the chat.
+
+- **Nothing but a soul shard.** The slot is read again at the press, the shard picked up, the hand checked
+  to hold exactly item 6265, and only then deleted; anything else goes straight back. A delete the client
+  refuses puts the shard back and is counted as refused, never as done; refused three times on plain key
+  presses (or forbidden once) the key rider gives up for the session and names the macro line.
+- Hands off while the cursor holds something, while a sort is running, and whenever the bags cannot be read.
+
+```
+/fbags shards              how things stand
+/fbags shards on|off       delete stray shards at the next key press (default off)
+/fbags shards now          one pass, for a macro
+```
+
+## Another UI draws your bags: `/fbags ui off`
+
+With EllesmereUI, ElvUI or a bag addon in charge of the bags, AKForeverBags can step back and keep only
+what works without drawing:
+
+| Gone while stepped back | Still working |
+|---|---|
+| reagent slots in the bag window, their backgrounds, the extra rows | `/fbags sort`: the pouch fill, then your pins and label groups |
+| the docked bag buttons and their arrow (they stay where the game or the other UI has them) | labels set with the key binding |
+| the padlock and the label borders | soul shards (`/fbags shards`) |
+| the backpack key opening all bags (the key is yours again) | `/fbags pin`, `/fbags labels`, `/fbags diag` |
+
+- **How.** While option `ui` is off, the on-screen options (`merge`, the key, `bagbar`, `order`) read as
+  the values that leave the game's own picture alone, and every module undoes its own doing by the path
+  `/fbags off`, `key off` and `bagbar show` have always taken. What you had set stays saved: `/fbags ui on`
+  brings it back, and a setting changed meanwhile is kept and says so.
+- **The limit.** Pins and label groups go to "the bottom", and the bottom is read from the game's own bag
+  window. With that window never opened (the other UI replaced it) the sort still fills the pouch and runs
+  the client's sort, but cannot place pins or groups.
+- **Never by itself.** Per character, by the command only. A known UI or bag addon loaded at login gets
+  one line naming the command, once.
+
+```
+/fbags ui              how things stand
+/fbags ui off          step back: nothing on the screen, the bag functions kept
+/fbags ui on           everything back as you had it set (default)
+```
+
 ## Development
 
 ```

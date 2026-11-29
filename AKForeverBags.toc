@@ -15,4 +15,5 @@ Reagents.lua
 BagBar.lua
 Sort.lua
 Labels.lua
+Shards.lua
 Diagnostics.lua

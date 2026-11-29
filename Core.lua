@@ -189,6 +189,26 @@ local OPTION_DEFAULTS = {
     sortFollow = true,          -- the client's own sort (Blizzard's button, /sort) is followed by the pouch fill and the pins
     labelsAuto = true,          -- consumables, trade goods, quest items, junk and profession tools label themselves (Labels.lua)
     order = "bottom",           -- the backpack in the combined window: "bottom" (Blizzard's, since build 70291) | "top" (as before it)
+    shardsAuto = false,         -- soul shards that do not fit the soul pouch are deleted at the next key press (Shards.lua)
+    ui = true,                  -- false: stepped back for another UI - nothing of ours on the screen (see STEPPED_BACK)
+}
+
+-- STEPPING BACK ('/fbags ui off'). "an option in fbags to underride the UI (like if they use ellesmere) then
+-- just have the bag functionality" - the user, 2026-11-29. Chosen with him: EVERYTHING on the screen goes -
+-- the reagent slots in the bag window, the docked bag buttons and their arrow, the padlock, the label
+-- borders, the backpack key override - and what works without drawing stays: the sort with its pouch fill,
+-- pins and label groups, labels by the key, the soul shards. Switched by the command alone (a known UI
+-- addon loaded gets one hint, once per character; nothing is ever switched by itself).
+-- HOW. While option "ui" is false, the options below READ as the values that leave the game's own picture
+-- alone, whatever is saved; what the player has set stays saved and is back with '/fbags ui on'. Every
+-- module's own "off" path then does the undoing - the paths '/fbags off', 'key off' and 'bagbar show' have
+-- taken since 0.1.0 - so stepping back adds no second way to undo anything.
+local STEPPED_BACK = {
+    merge = false,               -- Blizzard's reagent window stays Blizzard's
+    backpackKeyOpensAll = false, -- the backpack key stays the player's
+    bagBar = "show",             -- the bag buttons stay where the game (or another UI) has them
+    order = "bottom",            -- the bag window's grid stays as the client lays it out
+    reagentsAt = "top",
 }
 
 -- Realm names are squeezed ("Classic Beta PvE" -> "ClassicBetaPvE"): GetRealmName() gives the spaced
@@ -214,12 +234,13 @@ local function realmName()
     return realm
 end
 
--- "First Last - Realm": the character's full name and realm - or nil while the client does not know the
--- name yet (a cold login's ADDON_LOADED). Since client build 1.60.1.70170 (Oct 1 2026) WoW: Forever puts
--- the SURNAME where the realm used to be: UnitFullName("player") answers "Purrdee", "Bubson" where earlier
--- builds said "Purrdee Bubson", "ClassicBetaPvE". So whatever sits in the realm slot and is not the realm
--- is the surname, and both builds end up with the key the profiles were saved under all along.
-local function characterKey()
+-- The character's full name ("First Last") and the realm - each nil while the client does not give it (a
+-- cold login's ADDON_LOADED knows no name). WoW: Forever puts the SURNAME where other clients put the
+-- realm: UnitFullName("player") answers "Purrdee", "Bubson", so whatever sits in the second slot and is
+-- not the realm is the surname. The realm is not part of who a character is here: since 2026-11-23 the
+-- client names none at login for characters it named one for the day before - and the surname, taken for
+-- the realm then, began a second profile ("Chain - Rain" beside "Chain Rain - Realm").
+local function characterName()
     local name, slot
     if UnitFullName then
         name, slot = UnitFullName("player")
@@ -230,15 +251,29 @@ local function characterKey()
     end
     local realm = realmName()
     slot = readable(slot)
-    if slot and realm and squeezeRealm(slot) ~= realm then
+    if slot and not (realm and squeezeRealm(slot) == realm) then
         name = name .. " " .. slot
-    elseif slot and not realm then
-        realm = squeezeRealm(slot)
     end
-    if not realm then
-        return nil
+    return name, realm
+end
+
+-- The key of the character's profile: "First Last - Realm" while the client names a realm; without one,
+-- the profile the name already has - under no realm, or under whatever realm it was saved with - and
+-- "First Last" for a name never seen. One name, one profile: olderSpellings folds the rest into it.
+local function profileKey(chars, name, realm)
+    if realm then
+        return name .. " - " .. realm
     end
-    return name .. " - " .. realm
+    if type(chars[name]) == "table" then
+        return name
+    end
+    local found
+    for key, profile in pairs(chars) do
+        if type(profile) == "table" and string.match(key, "^(.-) %- ") == name and (not found or key < found) then
+            found = key
+        end
+    end
+    return found or name
 end
 
 -- Missing values in `target` are filled from `source`, down into nested tables. Nothing that is already
@@ -254,32 +289,40 @@ local function fillGaps(target, source)
     end
 end
 
--- The spellings earlier versions saved the same character under, best first:
---   "First - Last"               build 70170 before this version: the surname was taken for the realm;
---   "First Last - Spaced Realm"  an unsqueezed realm;
+-- The spellings the same character was saved under, best first:
+--   "First - Last"               the surname taken for the realm: build 70170 before the full key, and again
+--                                from 2026-11-23, when the client stopped naming a realm at login;
+--   "First Last", "First Last - Any Realm"
+--                                the same name under no realm, an unsqueezed realm or another realm: the
+--                                game knows a character by its first and last name alone;
 --   "Unknown - Realm"            a cold login, the name not known yet when the addon loaded. Every character
 --                                that logged in cold shares it, so it goes to the first one to log in after
 --                                the update, to fill gaps only.
-local function olderSpellings(chars, key)
-    local name, realm = string.match(key, "^(.-) %- (.+)$")
-    local found = {}
-    local first, last = string.match(name, "^(%S+) (%S+)$")
-    if first and type(chars[first .. " - " .. last]) == "table" then
-        found[#found + 1] = first .. " - " .. last
-    end
-    local unsqueezed = {}
-    for other in pairs(chars) do
-        local otherName, otherRealm = string.match(other, "^(.-) %- (.+)$")
-        if other ~= key and type(chars[other]) == "table" and otherName == name and otherRealm and squeezeRealm(otherRealm) == realm then
-            unsqueezed[#unsqueezed + 1] = other
+local function olderSpellings(chars, key, name, realm)
+    local found, taken = {}, { [key] = true }
+    local function take(other)
+        if not taken[other] and type(chars[other]) == "table" then
+            taken[other] = true
+            found[#found + 1] = other
         end
     end
-    table.sort(unsqueezed)
-    for _, other in ipairs(unsqueezed) do
-        found[#found + 1] = other
+    local first, last = string.match(name, "^(%S+) (.+)$")
+    if first then
+        take(first .. " - " .. last)
+        take(first .. " - " .. squeezeRealm(last))
     end
-    if type(chars["Unknown - " .. realm]) == "table" then
-        found[#found + 1] = "Unknown - " .. realm
+    local same = {}
+    for other in pairs(chars) do
+        if other == name or string.match(other, "^(.-) %- ") == name then
+            same[#same + 1] = other
+        end
+    end
+    table.sort(same)
+    for _, other in ipairs(same) do
+        take(other)
+    end
+    if realm then
+        take("Unknown - " .. realm)
     end
     return found
 end
@@ -289,13 +332,14 @@ end
 -- initDB takes any early write; it is folded in here. A profile saved under an older spelling is adopted
 -- once: this profile keeps what it has, the older ones fill its gaps and are removed.
 local function bindProfile()
-    local key = characterKey()
+    local name, realm = characterName()
+    local key = name and profileKey(ns.db.chars, name, realm)
     if not key then
         ns:Log("profile", { key = false, note = "the client did not give the character's name at login" })
         return
     end
     local chars = ns.db.chars
-    local adopted = olderSpellings(chars, key)
+    local adopted = olderSpellings(chars, key, name, realm)
     local cdb = chars[key]
     if type(cdb) ~= "table" then
         cdb = {}
@@ -310,8 +354,8 @@ local function bindProfile()
     end
     cdb.options = cdb.options or {}
     ns.characterKey, ns.cdb = key, cdb
-    if #adopted > 0 then
-        ns:Log("profile", { key = key, adopted = adopted })
+    if #adopted > 0 or not realm then
+        ns:Log("profile", { key = key, adopted = adopted, realm = realm or false })
     end
 end
 
@@ -337,11 +381,19 @@ end
 
 function ns:GetOption(key)
     local options = ns.cdb and ns.cdb.options
+    if options and options.ui == false and STEPPED_BACK[key] ~= nil then
+        return STEPPED_BACK[key] -- stepped back: reads as "leave it alone"; the saved value waits
+    end
     local value = options and options[key]
     if value == nil then
         return OPTION_DEFAULTS[key]
     end
     return value
+end
+
+-- stepped back for another UI: nothing of ours is drawn, docked or re-bound (Labels.lua asks before it draws)
+function ns:SteppedBack()
+    return ns:GetOption("ui") == false
 end
 
 function ns:SetOption(key, value)
@@ -359,14 +411,68 @@ function ns:RegisterCommand(name, help, fn)
     commandOrder[#commandOrder + 1] = name
 end
 
+-- the commands about what is on the screen: while stepped back they only save, and say so
+local SCREEN_COMMANDS = { on = true, off = true, show = true, hide = true, key = true, order = true, reagents = true, bagbar = true, status = true }
+
+ns:RegisterCommand("ui", "'off': step back for another UI (EllesmereUI, ElvUI, a bag addon) - nothing of AKForeverBags on the screen, the backpack key left alone; the sort with its pins and label groups, labels by the key and the soul shards keep working; 'on' (default) brings everything back as you had it set", function(rest)
+    local mode = string.lower(string.match(rest or "", "^%s*(%S*)") or "")
+    if mode == "on" or mode == "off" then
+        local wanted = mode == "on"
+        if (ns:GetOption("ui") ~= false) ~= wanted then
+            ns:SetOption("ui", wanted)
+        end
+        if wanted then
+            ns:Print("ui: on - the reagent slots, the bag buttons, the padlock, the label borders and the backpack key are back, as you had them set.")
+        else
+            ns:Print("ui: off - stepped back for another UI. Nothing of AKForeverBags is on the screen and the backpack key is yours again."
+                .. " Still working: '/fbags sort' with the pouch fill, your pins and label groups (the pins and groups need the game's own bag window open: that is where the bottom is read),"
+                .. " labels by the key, soul shards. '/fbags ui on' brings everything back.")
+        end
+        if InCombatLockdown() then
+            ns:Print("in combat - what the game protects there is applied when the fight ends.")
+        end
+    elseif mode == "" then
+        ns:Print(ns:SteppedBack() and "ui: off - stepped back for another UI ('/fbags ui on' brings everything back)."
+            or "ui: on - '/fbags ui off' steps back for another UI: nothing on the screen, the bag functions kept.")
+    else
+        ns:Print("usage: /fbags ui on | off")
+    end
+end)
+
+-- A UI or bag addon that draws the bags itself: ONE line, once per character, naming the command. Nothing
+-- is switched by itself - the player may well run such an addon and Blizzard's bags side by side.
+local OTHER_UIS = { "EllesmereUI", "ElvUI", "Tukui", "GW2_UI", "NDui", "Baganator", "Bagnon", "AdiBags", "ArkInventory",
+    "BetterBags", "Inventorian", "LiteBag", "Sorted", "Combuctor" }
+
+local function hintAtOtherUI()
+    local options = ns.cdb and ns.cdb.options
+    local isLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+    if not options or options.uiHinted or options.ui == false or type(isLoaded) ~= "function" then
+        return
+    end
+    for _, addon in ipairs(OTHER_UIS) do
+        local ok, loaded = pcall(isLoaded, addon)
+        if ok and not ns.IsSecret(loaded) and loaded == true then
+            options.uiHinted = true -- (written straight: no module's business)
+            ns:Print(addon .. " is loaded. If it draws your bags, '/fbags ui off' makes AKForeverBags step back:"
+                .. " nothing of it on the screen, the sort, labels and soul shards kept. (Said once.)")
+            return
+        end
+    end
+end
+
 SLASH_AKFOREVERBAGS1 = "/akforeverbags"
 SLASH_AKFOREVERBAGS2 = "/fbags"
 SLASH_AKFOREVERBAGS3 = "/fbg"
 SlashCmdList["AKFOREVERBAGS"] = function(message)
     local name, rest = string.match(message or "", "^%s*(%S*)%s*(.-)%s*$")
-    local command = commands[string.lower(name or "")]
+    name = string.lower(name or "")
+    local command = commands[name]
     if command then
         ns.SafeCall(command.fn, rest or "")
+        if SCREEN_COMMANDS[name] and ns:SteppedBack() then
+            ns:Print("stepped back for another UI: this setting is kept and nothing is shown. '/fbags ui on' brings it back.")
+        end
         return
     end
     ns:Print("v" .. ns.version .. " commands:")
@@ -394,6 +500,7 @@ ns:On("PLAYER_LOGIN", function()
         savedState = ns.savedStateSource,
     })
     ns:Fire("LOGIN")
+    ns.SafeCall(hintAtOtherUI)
 end)
 
 ns:On("PLAYER_REGEN_ENABLED", function()

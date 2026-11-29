@@ -402,6 +402,14 @@ local function bordered()
 end
 
 function Labels:Refresh()
+    if ns:SteppedBack() then
+        -- stepped back for another UI ('/fbags ui off'): no border is drawn; the labels themselves stay
+        if shownCount > 0 then
+            hideFrom(1)
+            shownCount = 0
+        end
+        return
+    end
     if shownCount == 0 and next(manual()) == nil and not ns:GetOption("labelsAuto") then
         return -- nothing labelled by hand, no automatic borders, nothing drawn: no work at all
     end
@@ -620,6 +628,15 @@ end
 
 -- comes and goes with the bag window (a child of it); the window closing ends mark mode and the list
 local function updateModeButton()
+    if ns:SteppedBack() then
+        -- stepped back for another UI: no padlock (never built, or put away), no list, no mark mode
+        if modeButton then
+            modeButton:Hide()
+        end
+        Labels:SetMarkMode(false)
+        hideMenu()
+        return
+    end
     local combined = _G.ContainerFrameCombinedBags
     local open = type(combined) == "table" and combined.IsShown and ns.Readable(combined.IsShown, combined)
     if open and open[1] == true then
@@ -677,6 +694,9 @@ ns:Listen("LAID_OUT", refresh)
 ns:On("BAG_UPDATE_DELAYED", refresh)
 ns:Listen("OPTION_CHANGED", function(_, key)
     if key == "labels" or key == "labelsAuto" then
+        refresh()
+    elseif key == "ui" then
+        ns.SafeCall(updateModeButton)
         refresh()
     end
 end)
