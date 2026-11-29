@@ -1,6 +1,6 @@
 # AKForeverBags
 
-## Unreleased
+## 0.6.0
 
 - **Stepping back for another UI: `/fbags ui off`.** For players whose bags are drawn by something else
   (EllesmereUI, ElvUI, a bag addon). Nothing of AKForeverBags stays on the screen - no reagent slots in the
